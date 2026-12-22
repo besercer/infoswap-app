@@ -5,6 +5,7 @@ import { randomBytes } from "crypto";
 import { db } from "@/lib/db";
 import { requireAuth, errorResponse } from "@/lib/auth-utils";
 import { encrypt, encryptFile } from "@/lib/encryption";
+import { encryptTitle } from "@/lib/title-encryption";
 import { reserveStorage, releaseStorage } from "@/lib/storage-accounting";
 import { toItemDto } from "@/lib/item-dto";
 import { resolveParent, isMissingParentError, parentNotFound } from "@/lib/item-parent";
@@ -125,7 +126,7 @@ export async function POST(request: NextRequest) {
           userId: user.id,
           parentId: parent.parentId,
           type: "FILE",
-          title: fields.data.title,
+          title: encryptTitle(fields.data.title, dbUser.encryptionSalt),
           fileName: encryptedFileName,
           contentIv: iv,
           filePath,

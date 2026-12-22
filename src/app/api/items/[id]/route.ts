@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { requireAuth, errorResponse } from "@/lib/auth-utils";
 import { updateItemSchema, deleteStrategySchema, type DeleteStrategy } from "@/lib/validations";
 import { encrypt } from "@/lib/encryption";
+import { decryptTitle, encryptTitle } from "@/lib/title-encryption";
 import { toItemDto } from "@/lib/item-dto";
 import { collectSubtree, purgeItems, promoteChildrenAndDelete } from "@/lib/item-deletion";
 import { buildPromoteEvents } from "@/lib/item-tree";
@@ -62,6 +63,14 @@ export async function PATCH(
       return NextResponse.json({ error: "Eintrag nicht gefunden" }, { status: 404 });
     }
 
+    const dbUser = await db.user.findUnique({
+      where: { id: user.id },
+      select: { encryptionSalt: true },
+    });
+    if (!dbUser) {
+      return NextResponse.json({ error: "Benutzer nicht gefunden" }, { status: 404 });
+    }
+
     const updateData: Record<string, unknown> = {};
 
     if (parsed.data.isPinned !== undefined) {
@@ -69,7 +78,7 @@ export async function PATCH(
     }
 
     if (parsed.data.title !== undefined) {
-      updateData.title = parsed.data.title;
+      updateData.title = encryptTitle(parsed.data.title, dbUser.encryptionSalt);
     }
 
     if (parsed.data.expiresAt !== undefined) {
@@ -77,13 +86,6 @@ export async function PATCH(
     }
 
     if (parsed.data.content !== undefined && item.type === "TEXT") {
-      const dbUser = await db.user.findUnique({
-        where: { id: user.id },
-        select: { encryptionSalt: true },
-      });
-      if (!dbUser) {
-        return NextResponse.json({ error: "Benutzer nicht gefunden" }, { status: 404 });
-      }
       const { encrypted, iv } = encrypt(parsed.data.content, dbUser.encryptionSalt);
       updateData.encryptedContent = encrypted;
       updateData.contentIv = iv;
@@ -114,7 +116,7 @@ export async function PATCH(
         item: {
           id: updated.id,
           parentId: updated.parentId,
-          title: updated.title,
+          title: decryptTitle(updated.title, dbUser.encryptionSalt),
           isPinned: updated.isPinned,
           updatedAt: updated.updatedAt,
         },

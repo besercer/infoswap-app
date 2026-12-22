@@ -10,6 +10,7 @@ tests
 features
 scripts
 !scripts/seed-admin.js
+!scripts/encrypt-titles.ts
 .claude
 .github
 .vscode

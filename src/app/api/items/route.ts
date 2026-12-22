@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { requireAuth, errorResponse } from "@/lib/auth-utils";
 import { createTextItemSchema, bulkDeleteSchema } from "@/lib/validations";
 import { encrypt } from "@/lib/encryption";
+import { encryptTitle } from "@/lib/title-encryption";
 import { toItemDto } from "@/lib/item-dto";
 import { fetchDescendants } from "@/lib/item-descendants";
 import { resolveParent, isMissingParentError, parentNotFound } from "@/lib/item-parent";
@@ -96,7 +97,7 @@ export async function POST(request: NextRequest) {
           userId: user.id,
           parentId: parent.parentId,
           type: "TEXT",
-          title: parsed.data.title,
+          title: encryptTitle(parsed.data.title, dbUser.encryptionSalt),
           encryptedContent: encrypted,
           contentIv: iv,
           expiresAt: parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null,

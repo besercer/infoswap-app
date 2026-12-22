@@ -23,6 +23,8 @@ Server-side encryption using **AES-256-GCM** with the following key derivation s
 
 Storage format: `iv:authTag:ciphertext` (base64-encoded) for text fields. Same scheme applied to files on disk (see ADR-003).
 
+Titles are stored as `enc:v1:iv:ciphertext.authTag` in the `title` column. Values without the prefix predate title encryption; they stay readable and are converted by `scripts/encrypt-titles.ts`.
+
 This is **not true E2E encryption** — the server has access to plaintext during request processing. The trade-off is accepted because E2E would require client-side key management, which is too complex for the target UX of a simple clipboard exchange tool.
 
 **What this protects against:**
