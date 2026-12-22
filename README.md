@@ -44,6 +44,9 @@ docker run -d --name infoswap-db \
   -e POSTGRES_PASSWORD=infoswap \
   -p 5432:5432 postgres:16-alpine
 
+# Optional: Redis für die Rate-Limits (ohne Redis greift ein Fallback im Speicher)
+docker run -d --name infoswap-redis -p 6379:6379 redis:7-alpine
+
 # 4. Datenbank-Schema anlegen + Admin-User erstellen
 npx prisma migrate deploy
 npm run db:seed
@@ -68,7 +71,9 @@ export ENCRYPTION_MASTER_KEY="$(openssl rand -hex 32)"
 export AUTH_URL="https://infoswap.example.com"
 export OPENAI_API_KEY="sk-..."   # optional, aktiviert den Megaprompt-Button
 
-docker compose up -d
+docker compose run --rm migrate                            # Datenbank-Schema
+docker compose up -d --build
+docker compose run --rm migrate node scripts/seed-admin.js # Admin, gibt Passwort aus
 ```
 
 ## Tech Stack

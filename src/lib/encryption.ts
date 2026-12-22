@@ -9,6 +9,11 @@ function getMasterKey(): Buffer {
   if (!key) {
     throw new Error("ENCRYPTION_MASTER_KEY is not set");
   }
+  // Buffer.from(…, "hex") silently drops invalid input, so a placeholder value
+  // would yield an empty key and encrypt without any secret.
+  if (!/^[0-9a-f]{64}$/i.test(key)) {
+    throw new Error("ENCRYPTION_MASTER_KEY must be 64 hex characters (openssl rand -hex 32)");
+  }
   return Buffer.from(key, "hex");
 }
 

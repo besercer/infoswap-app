@@ -57,3 +57,7 @@ data/
 # Misc
 .vercel/
 .cache/
+
+# Backups
+*backup*.sql
+*.tar.gz

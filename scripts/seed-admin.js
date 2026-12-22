@@ -8,7 +8,9 @@ async function main() {
     where: { email: "admin@infoswap.local" },
   });
   if (!e) {
-    const h = await b.hash("admin123", 12);
+    // Random unless given, so no deployment starts with a publicly known password.
+    const password = process.env.ADMIN_PASSWORD || c.randomBytes(12).toString("base64url");
+    const h = await b.hash(password, 12);
     const s = c.randomBytes(32).toString("hex");
     await p.user.create({
       data: {
@@ -19,7 +21,7 @@ async function main() {
         encryptionSalt: s,
       },
     });
-    console.log("Admin created: admin@infoswap.local / admin123");
+    console.log(`Admin created: admin@infoswap.local / ${password}`);
   } else {
     console.log("Admin exists, skipping.");
   }

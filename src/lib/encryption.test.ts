@@ -259,3 +259,15 @@ describe("encryptFile / decryptFile", () => {
     expect(() => decryptFile(blob, "b".repeat(64))).toThrow();
   });
 });
+
+describe("malformed ENCRYPTION_MASTER_KEY", () => {
+  it.each(["generate-with-openssl-rand-hex-32", "abcd", "z".repeat(64)])("rejects %s", (key) => {
+    const saved = process.env.ENCRYPTION_MASTER_KEY;
+    process.env.ENCRYPTION_MASTER_KEY = key;
+    try {
+      expect(() => encrypt("test", "salt")).toThrow("must be 64 hex characters");
+    } finally {
+      process.env.ENCRYPTION_MASTER_KEY = saved;
+    }
+  });
+});

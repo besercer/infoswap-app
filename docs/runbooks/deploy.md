@@ -17,7 +17,7 @@
 ssh user@server
 cd /opt/apps
 git clone https://github.com/besercer/infoswap-app.git
-cd infoswap
+cd infoswap-app
 ```
 
 ### 2. Umgebungsvariablen
@@ -38,18 +38,19 @@ EOF
 
 **WICHTIG:** `ENCRYPTION_MASTER_KEY` sicher aufbewahren (Passwort-Manager). Bei Verlust sind alle verschlüsselten Daten unwiederbringlich verloren.
 
-### 3. Starten
+### 3. Datenbank-Schema anlegen und starten
 
 ```bash
-docker compose up -d
+docker compose run --rm migrate
+docker compose up -d --build
 ```
 
 ### 4. Admin-User erstellen
 
 ```bash
-docker compose exec app npx prisma db seed
-# → admin@infoswap.local / admin123
-# → Passwort SOFORT nach erstem Login ändern!
+docker compose run --rm migrate node scripts/seed-admin.js
+# → gibt admin@infoswap.local und ein zufälliges Passwort einmalig aus
+# → Passwort nach dem ersten Login ändern
 ```
 
 ### 5. nginx Konfiguration
@@ -131,7 +132,7 @@ curl -s https://infoswap.example.com/api/health | jq .
 ## Updates deployen
 
 ```bash
-cd /opt/apps/infoswap
+cd /opt/apps/infoswap-app
 git pull
 
 # 1. Migrations ausführen (separater Container)
@@ -151,16 +152,16 @@ curl -s https://infoswap.example.com/api/health
 ### Datenbank
 
 ```bash
-docker compose exec db pg_dump -U infoswap infoswap > backup-$(date +%Y%m%d).sql
+docker compose exec db pg_dump -U infoswap infoswap > ~/infoswap-backup-$(date +%Y%m%d).sql
 ```
 
 ### Dateien
 
 ```bash
 # Docker Volume Pfad finden
-docker volume inspect infoswap_uploads | jq -r '.[0].Mountpoint'
+docker volume inspect infoswap-app_uploads | jq -r '.[0].Mountpoint'
 # Backup erstellen
-tar czf uploads-backup-$(date +%Y%m%d).tar.gz -C /var/lib/docker/volumes/infoswap_uploads/_data .
+tar czf ~/infoswap-uploads-$(date +%Y%m%d).tar.gz -C /var/lib/docker/volumes/infoswap-app_uploads/_data .
 ```
 
 ### Encryption Master Key
@@ -190,7 +191,7 @@ curl -s http://localhost:3000/api/health
 
 # Disk Usage
 docker system df
-du -sh /var/lib/docker/volumes/infoswap_uploads/
+du -sh /var/lib/docker/volumes/infoswap-app_uploads/
 ```
 
 ## Troubleshooting

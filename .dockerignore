@@ -9,6 +9,7 @@ docs
 tests
 features
 scripts
+!scripts/seed-admin.js
 .claude
 .github
 .vscode
