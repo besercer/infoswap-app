@@ -1,0 +1,1604 @@
+openapi: 3.1.0
+info:
+  title: Infoswap API
+  description: >
+    Encrypted clipboard sharing API. All clipboard content (text and files)
+    is encrypted at rest using AES-256-GCM with per-user derived keys.
+    Authentication is handled via Auth.js session cookies (JWT-based).
+  version: 1.3.0
+  contact:
+    name: Infoswap
+
+servers:
+  - url: /api
+    description: Relative API base path
+
+security:
+  - sessionCookie: []
+
+tags:
+  - name: Auth
+    description: User registration (login handled by Auth.js)
+  - name: Clipboard
+    description: Create, read, update, and delete clipboard items (text)
+  - name: Files
+    description: Upload, download, and manage file items
+  - name: Admin
+    description: Admin-only user management and statistics
+  - name: Settings
+    description: User profile, password, account management, and data export
+  - name: Realtime
+    description: Server-Sent Events for live clipboard synchronization
+  - name: System
+    description: Health checks and operational endpoints
+
+paths:
+  # ── Auth ──────────────────────────────────────────────────────────────
+  /auth/register:
+    post:
+      operationId: registerUser
+      tags: [Auth]
+      summary: Register a new user account
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: User created successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegisteredUser"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "409":
+          description: Email already taken
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Clipboard Items ───────────────────────────────────────────────────
+  /items:
+    get:
+      operationId: listItems
+      tags: [Clipboard]
+      summary: List clipboard items with their sub-entries (cursor-based pagination)
+      description: >
+        Returns a page of the authenticated user's ROOT items (`parentId` null)
+        ordered by pinned status (pinned first) then by creation date descending,
+        **plus every sub-entry of those roots** (up to two levels deep).
+
+        `data` is a FLAT array — sub-entries are linked to their parent by
+        `parentId`, and the client assembles the tree. `cursor` and `limit` apply
+        to root items only, so a page can contain more than `limit` entries.
+
+        Each item carries `childCount` (direct sub-entries), so a collapsed
+        counter is correct even if a subtree was truncated. Descendant queries are
+        capped at 1000 rows per level; hitting the cap is logged server-side.
+
+        Text content is decrypted server-side before returning. An item whose
+        ciphertext cannot be decrypted yields a placeholder string instead of
+        failing the whole request.
+      parameters:
+        - name: cursor
+          in: query
+          description: Cursor (root item ID) for keyset pagination
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Number of ROOT items to return (max 100, default 50)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Paginated root items plus their sub-entries, flat
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ClipboardItem"
+                  meta:
+                    $ref: "#/components/schemas/PaginationMeta"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/UserNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    post:
+      operationId: createTextItem
+      tags: [Clipboard]
+      summary: Create a new text clipboard item (optionally as a sub-entry)
+      description: >
+        Content is encrypted at rest using AES-256-GCM.
+
+        Pass `parentId` to create a sub-entry. The parent must belong to the
+        authenticated user and must not already be a grandchild.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTextItemRequest"
+      responses:
+        "201":
+          description: Text item created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/TextItem"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: >
+            The authenticated user was not found, or the requested `parentId` does
+            not exist or does not belong to this user. A parent owned by somebody
+            else yields 404 rather than 403 so the API does not leak which IDs exist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HierarchyError"
+        "422":
+          description: The parent cannot take this sub-entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HierarchyError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    delete:
+      operationId: bulkDeleteItems
+      tags: [Clipboard]
+      summary: Bulk delete clipboard items by IDs (always cascades)
+      description: >
+        Always removes the full subtree of every given id — a bulk "promote" has no
+        meaningful semantics. Ids that are already covered by another id's subtree
+        are deduplicated.
+
+        `data.deleted` counts every removed row including sub-entries, so it can be
+        larger than the number of ids sent.
+
+        Encrypted files are removed from disk and the storage quota is decremented.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkDeleteRequest"
+      responses:
+        "200":
+          description: Items deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [deleted]
+                    properties:
+                      deleted:
+                        type: integer
+                        description: Number of items deleted
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /items/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ItemId"
+
+    get:
+      operationId: getItem
+      tags: [Clipboard]
+      summary: Get a single clipboard item by ID
+      responses:
+        "200":
+          description: Clipboard item details
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ClipboardItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Item or user not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    patch:
+      operationId: updateItem
+      tags: [Clipboard]
+      summary: Update a clipboard item
+      description: >
+        Partial update. For TEXT items, content can be updated (re-encrypted).
+        For all items, title, isPinned, and expiresAt can be changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateItemRequest"
+      responses:
+        "200":
+          description: Item updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, updatedAt]
+                    properties:
+                      id:
+                        type: string
+                      updatedAt:
+                        type: string
+                        format: date-time
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Item or user not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    delete:
+      operationId: deleteItem
+      tags: [Clipboard]
+      summary: Delete a clipboard item, optionally with its sub-entries
+      description: >
+        For FILE items, the encrypted file is also removed from disk and the
+        user's storage usage is decremented.
+
+        An item WITHOUT sub-entries is deleted directly; `strategy` is ignored.
+
+        An item WITH sub-entries requires an explicit `strategy`. Without one the
+        request is rejected with 409 so a client that does not know about
+        sub-entries cannot delete a subtree by accident.
+
+        Files are removed from disk only after the database transaction commits. A
+        failed unlink leaves an orphaned file (invisible garbage) rather than a row
+        whose ciphertext is gone (visible corruption on download).
+      parameters:
+        - $ref: "#/components/parameters/DeleteStrategy"
+      responses:
+        "200":
+          description: Item deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [deleted]
+                    properties:
+                      deleted:
+                        type: boolean
+                        const: true
+                      deletedIds:
+                        type: array
+                        description: >
+                          All ids removed, including sub-entries (cascade only).
+                        items:
+                          type: string
+                      promotedIds:
+                        type: array
+                        description: >
+                          Ids of the sub-entries lifted one level up (promote only).
+                        items:
+                          type: string
+        "400":
+          description: Invalid `strategy` value
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: >
+            The item has sub-entries and no `strategy` was given. Ask the user which
+            strategy to use, then repeat the request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemHasChildrenError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── File Upload / Download ────────────────────────────────────────────
+  /items/upload:
+    post:
+      operationId: uploadFile
+      tags: [Files]
+      summary: Upload a file as a clipboard item (optionally as a sub-entry)
+      description: >
+        File is encrypted with AES-256-GCM and stored on disk. File name is
+        also encrypted. Enforces per-user storage quota and file size limits.
+
+        The parent is validated BEFORE the file is written, so a rejected sub-entry
+        never leaves encrypted bytes behind without a row referencing them.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: >
+                    The file to upload. Max size configured via MAX_FILE_SIZE_MB
+                    (default 50 MB). Allowed MIME types: image/jpeg, image/png,
+                    image/gif, image/webp, image/svg+xml, application/pdf,
+                    text/plain, text/csv, text/markdown, video/mp4, video/webm,
+                    application/zip.
+                title:
+                  type: string
+                  maxLength: 200
+                  description: Optional heading for the item
+                parentId:
+                  type: string
+                  description: >
+                    Attach the upload as a sub-entry of this item. Omit for a root
+                    item. Same depth and count rules as POST /items.
+      responses:
+        "201":
+          description: File uploaded and encrypted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/FileItem"
+        "400":
+          description: No file provided, file too large, or MIME type not allowed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: >
+            The authenticated user was not found, or the requested `parentId` does
+            not exist or does not belong to this user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HierarchyError"
+        "413":
+          description: Storage quota exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: The parent cannot take this sub-entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HierarchyError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /items/{id}/download:
+    parameters:
+      - $ref: "#/components/parameters/ItemId"
+
+    get:
+      operationId: downloadFile
+      tags: [Files]
+      summary: Download an encrypted file
+      description: >
+        Decrypts the file on the fly and returns it as a binary download with
+        the original filename in the Content-Disposition header.
+      responses:
+        "200":
+          description: Decrypted file binary
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+                example: 'attachment; filename="document.pdf"'
+            Content-Type:
+              schema:
+                type: string
+                example: application/pdf
+            Content-Length:
+              schema:
+                type: string
+                example: "102400"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: File item not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Thumbnail ─────────────────────────────────────────────────────────
+  /items/{id}/thumbnail:
+    parameters:
+      - $ref: "#/components/parameters/ItemId"
+
+    get:
+      operationId: getItemThumbnail
+      tags: [Files]
+      summary: Get a thumbnail preview for a file item
+      description: >
+        Decrypts the file and generates a thumbnail on-the-fly.
+        For images: resized WebP (max 400px width).
+        For text files: returns first 3 lines as JSON.
+        For unsupported types: returns 404.
+        Response is cacheable (private, 1h).
+      responses:
+        "200":
+          description: Thumbnail image or text preview
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+            application/json:
+              schema:
+                type: object
+                required: [preview, mimeType]
+                properties:
+                  preview:
+                    type: string
+                    description: First 3 lines of text content
+                  mimeType:
+                    type: string
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: "private, max-age=3600"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Item not found or thumbnail not supported for this type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /items/{id}/megaprompt:
+    parameters:
+      - $ref: "#/components/parameters/ItemId"
+
+    post:
+      operationId: generateMegaprompt
+      tags: [Clipboard]
+      summary: Generate a Megaprompt from an item and its sub-entries
+      description: >
+        Sends the decrypted text of the item and all its sub-entries to OpenAI
+        (Responses API, `store: false`) and stores the answer — a structured prompt
+        plus quality rating, suggestions and follow-up questions, as Markdown — as
+        a TEXT sub-entry titled "Megaprompt" with `isMegaprompt: true`.
+        If the item already has a Megaprompt sub-entry, that entry is overwritten
+        (200) and its previous text is passed to the model so it refines instead of
+        rewriting; otherwise a new sub-entry is created (201). Earlier Megaprompts
+        are not part of the notes, but sub-entries written under one are.
+        Emits `item_updated` or `item_created` over SSE. Only available when the
+        server has `OPENAI_API_KEY` configured. Rate-limited per user
+        (`RATE_LIMIT_MEGAPROMPT_PER_HOUR`, default 10). Can take up to ~150 s.
+        See ADR-012.
+      responses:
+        "200":
+          description: Existing Megaprompt sub-entry replaced
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/TextItem"
+        "201":
+          description: Megaprompt sub-entry created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/TextItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Item not found, or the feature is not configured (`MEGAPROMPT_DISABLED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MegapromptError"
+        "413":
+          description: The notes exceed 60,000 characters (`INPUT_TOO_LARGE`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MegapromptError"
+        "422":
+          description: >
+            The item cannot take another sub-entry (`MAX_DEPTH_EXCEEDED`,
+            `MAX_CHILDREN_EXCEEDED`) or is itself a Megaprompt (`MEGAPROMPT_SOURCE`).
+            Checked before the model is called.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MegapromptError"
+        "429":
+          description: Per-user rate limit reached; see `Retry-After`
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: OpenAI failed or returned no text (`LLM_UNAVAILABLE`, `LLM_EMPTY`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MegapromptError"
+        "504":
+          description: OpenAI did not answer within 150 s (`LLM_TIMEOUT`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MegapromptError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Realtime (SSE) ──────────────────────────────────────────────────
+  /items/stream:
+    get:
+      operationId: streamItemEvents
+      tags: [Realtime]
+      summary: Subscribe to real-time clipboard item events via SSE
+      description: >
+        Server-Sent Events endpoint. Streams events when the authenticated
+        user's clipboard items are created, updated, or deleted (from any
+        device/tab). Uses EventSource API on the client. Auto-reconnects
+        on connection loss. Only emits events for the authenticated user's
+        own items.
+      responses:
+        "200":
+          description: SSE event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  SSE event stream. Event types:
+                  - item_created: New item added (data contains the full item, including parentId)
+                  - item_updated: Item modified — a PARTIAL item; clients merge it
+                    into their local copy. Carries id, parentId, title, isPinned,
+                    updatedAt. parentId is what tells other tabs that a sub-entry was
+                    promoted to another level.
+                  - item_deleted: Item removed (data contains itemId, or itemIds when
+                    a whole subtree went away)
+
+                  Deleting an item with strategy=promote emits one item_deleted for
+                  the item plus one item_updated per promoted child. Deleting with
+                  strategy=cascade emits a single item_deleted carrying itemIds for
+                  the entire subtree.
+
+                  Example:
+                  event: item_created
+                  data: {"itemId":"clx...","item":{"id":"clx...","parentId":null,"type":"TEXT","content":"hello",...}}
+
+                  event: item_updated
+                  data: {"itemId":"clx2","item":{"id":"clx2","parentId":null}}
+
+                  event: item_deleted
+                  data: {"itemId":"clx..."}
+
+                  event: item_deleted
+                  data: {"itemIds":["clx1","clx2"]}
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: "no-cache"
+            Connection:
+              schema:
+                type: string
+                example: "keep-alive"
+            Content-Type:
+              schema:
+                type: string
+                example: "text/event-stream"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ── Admin ─────────────────────────────────────────────────────────────
+  /admin/users:
+    get:
+      operationId: listUsers
+      tags: [Admin]
+      summary: List all users (admin only)
+      description: Returns all users with storage usage and item counts.
+      responses:
+        "200":
+          description: List of all users
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AdminUser"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /admin/users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+
+    patch:
+      operationId: adminUpdateUser
+      tags: [Admin]
+      summary: Update a user's role or storage quota (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminUpdateUserRequest"
+      responses:
+        "200":
+          description: User updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminUpdatedUser"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/UserNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /admin/stats:
+    get:
+      operationId: getAdminStats
+      tags: [Admin]
+      summary: Get platform-wide statistics (admin only)
+      responses:
+        "200":
+          description: Platform statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminStats"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Settings ──────────────────────────────────────────────────────────
+  /settings/profile:
+    get:
+      operationId: getProfile
+      tags: [Settings]
+      summary: Get the authenticated user's profile
+      responses:
+        "200":
+          description: User profile
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/UserProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/UserNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    patch:
+      operationId: updateProfile
+      tags: [Settings]
+      summary: Update the authenticated user's display name and Megaprompt preferences
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileRequest"
+      responses:
+        "200":
+          description: Profile updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, displayName, megapromptTarget, megapromptReasoning]
+                    properties:
+                      id:
+                        type: string
+                      displayName:
+                        type: string
+                      megapromptTarget:
+                        type: string
+                        enum: [claude, chatgpt, gemini, other]
+                      megapromptReasoning:
+                        type: boolean
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /settings/password:
+    post:
+      operationId: changePassword
+      tags: [Settings]
+      summary: Change the authenticated user's password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "200":
+          description: Password changed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [success]
+                    properties:
+                      success:
+                        type: boolean
+                        const: true
+        "400":
+          description: Validation error or wrong current password
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/UserNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /settings/account:
+    delete:
+      operationId: deleteAccount
+      tags: [Settings]
+      summary: Permanently delete the authenticated user's account
+      description: >
+        Deletes all user data: uploaded files from disk, all clipboard items,
+        password reset tokens, and the user record. An audit log entry is
+        created before deletion. This action is irreversible.
+      responses:
+        "200":
+          description: Account deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [deleted]
+                    properties:
+                      deleted:
+                        type: boolean
+                        const: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /settings/export:
+    get:
+      operationId: exportUserData
+      tags: [Settings]
+      summary: Export all user data as JSON (GDPR data portability)
+      description: >
+        Returns a JSON file containing user profile and all text clipboard
+        items (decrypted). File items include metadata only (name, size,
+        MIME type) with a note to download files individually.
+      responses:
+        "200":
+          description: JSON export file download
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DataExport"
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+                example: 'attachment; filename="infoswap-export-2026-03-16.json"'
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/UserNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── System ────────────────────────────────────────────────────────────
+  /health:
+    get:
+      operationId: healthCheck
+      tags: [System]
+      summary: Health check (database connectivity)
+      security: []
+      responses:
+        "200":
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, timestamp]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+                  timestamp:
+                    type: string
+                    format: date-time
+        "503":
+          description: Service unhealthy (database connection failed)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, error]
+                properties:
+                  status:
+                    type: string
+                    const: error
+                  error:
+                    type: string
+                    example: Database connection failed
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: authjs.session-token
+      description: >
+        Auth.js session cookie (JWT). Obtained by signing in via
+        /api/auth/signin (Auth.js built-in route). The cookie is httpOnly,
+        Secure, and SameSite=Lax.
+
+  parameters:
+    ItemId:
+      name: id
+      in: path
+      required: true
+      description: Clipboard item CUID
+      schema:
+        type: string
+
+    UserId:
+      name: id
+      in: path
+      required: true
+      description: User CUID
+      schema:
+        type: string
+
+    DeleteStrategy:
+      name: strategy
+      in: query
+      required: false
+      description: >
+        What to do with the item's sub-entries. `cascade` deletes the whole subtree;
+        `promote` deletes only this item and lifts its direct children one level up
+        (grandchildren stay attached and move with them). Required when the item has
+        sub-entries, ignored otherwise.
+      schema:
+        type: string
+        enum: [cascade, promote]
+
+  responses:
+    Unauthorized:
+      description: Not authenticated
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: Nicht authentifiziert
+
+    Forbidden:
+      description: Insufficient permissions (admin required)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: Keine Berechtigung
+
+    UserNotFound:
+      description: User not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: Benutzer nicht gefunden
+
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: Interner Serverfehler
+
+  schemas:
+    # ── Error Schemas ─────────────────────────────────────────────────
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: Human-readable error message
+
+    ValidationError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: Ungültige Eingaben
+        details:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+          description: Field-level validation errors from Zod
+          example:
+            email: ["Ungültige E-Mail-Adresse"]
+            password: ["Passwort muss mindestens 8 Zeichen lang sein"]
+
+    # ── Pagination ────────────────────────────────────────────────────
+    PaginationMeta:
+      type: object
+      required: [nextCursor, hasMore]
+      properties:
+        nextCursor:
+          type: ["string", "null"]
+          description: >
+            Cursor for the next page, null if no more items. For `GET /items` this
+            references a ROOT item — pagination counts roots, not sub-entries.
+        hasMore:
+          type: boolean
+
+    # ── Auth ──────────────────────────────────────────────────────────
+    RegisterRequest:
+      type: object
+      required: [email, password, displayName]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        displayName:
+          type: string
+          minLength: 2
+          maxLength: 50
+
+    RegisteredUser:
+      type: object
+      required: [id, email, displayName]
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+
+    # ── Clipboard Items ───────────────────────────────────────────────
+    ClipboardItem:
+      description: >
+        A clipboard item. TEXT items include `content`; FILE items include
+        `fileName`, `fileSize`, and `mimeType` instead.
+
+        Items form a hierarchy of at most three levels (root → child → grandchild)
+        via `parentId`. Sub-entries are ordinary items: same types, file formats,
+        encryption, thumbnails, expiry and pinning.
+      type: object
+      required: [id, parentId, type, childCount, isPinned, isMegaprompt, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        parentId:
+          type: ["string", "null"]
+          description: >
+            ID of the parent item, or null for a root item. Write-once — it is set
+            at creation and cannot be changed via PATCH (no re-parenting).
+        type:
+          type: string
+          enum: [TEXT, FILE]
+        title:
+          type: ["string", "null"]
+          maxLength: 200
+        childCount:
+          type: integer
+          minimum: 0
+          description: >
+            Number of DIRECT sub-entries. Server truth, so a collapsed counter does
+            not depend on how much of the tree the client loaded.
+        content:
+          type: string
+          description: Decrypted text content (TEXT items only)
+        fileName:
+          type: ["string", "null"]
+          description: Decrypted original filename (FILE items only)
+        fileSize:
+          type: ["integer", "null"]
+          description: File size in bytes (FILE items only)
+        mimeType:
+          type: ["string", "null"]
+          description: MIME type (FILE items only)
+        isPinned:
+          type: boolean
+        isMegaprompt:
+          type: boolean
+          description: True for a generated Megaprompt sub-entry (see /items/{id}/megaprompt)
+        expiresAt:
+          type: ["string", "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    TextItem:
+      type: object
+      required: [id, parentId, type, content, childCount, isPinned, isMegaprompt, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        parentId:
+          type: ["string", "null"]
+          description: ID of the parent item, or null for a root item
+        type:
+          type: string
+          const: TEXT
+        title:
+          type: ["string", "null"]
+        content:
+          type: string
+          description: Decrypted text content
+        childCount:
+          type: integer
+          minimum: 0
+          description: Number of direct sub-entries
+        isPinned:
+          type: boolean
+        isMegaprompt:
+          type: boolean
+          description: True for a generated Megaprompt sub-entry (see /items/{id}/megaprompt)
+        expiresAt:
+          type: ["string", "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    FileItem:
+      type: object
+      required:
+        [id, parentId, type, fileName, fileSize, mimeType, childCount, isPinned, isMegaprompt, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        parentId:
+          type: ["string", "null"]
+          description: ID of the parent item, or null for a root item
+        type:
+          type: string
+          const: FILE
+        title:
+          type: ["string", "null"]
+          maxLength: 200
+        fileName:
+          type: string
+          description: Original filename (decrypted)
+        fileSize:
+          type: integer
+          description: File size in bytes
+        mimeType:
+          type: string
+        childCount:
+          type: integer
+          minimum: 0
+          description: Number of direct sub-entries
+        isPinned:
+          type: boolean
+        isMegaprompt:
+          type: boolean
+          description: True for a generated Megaprompt sub-entry (see /items/{id}/megaprompt)
+        expiresAt:
+          type: ["string", "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateTextItemRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 100000
+        title:
+          type: string
+          maxLength: 200
+        expiresAt:
+          type: string
+          format: date-time
+          description: Optional expiration timestamp (ISO 8601)
+        parentId:
+          type: ["string", "null"]
+          description: >
+            Attach this item as a sub-entry of the given item. Omit or null for a
+            root item. The parent must belong to the caller and must not already be
+            a grandchild (max three levels). Max 20 direct sub-entries per item.
+
+    UpdateItemRequest:
+      description: >
+        `parentId` is intentionally absent: items cannot be re-parented through the
+        API. It is set once at creation, and unknown fields are ignored.
+      type: object
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 100000
+          description: New text content (TEXT items only, re-encrypted on save)
+        title:
+          type: ["string", "null"]
+          maxLength: 200
+        isPinned:
+          type: boolean
+        expiresAt:
+          type: ["string", "null"]
+          format: date-time
+
+    MegapromptError:
+      type: object
+      required: [error, errorCode]
+      properties:
+        error:
+          type: string
+          description: Human-readable message (German)
+        errorCode:
+          type: string
+          enum:
+            - MEGAPROMPT_DISABLED
+            - ITEM_NOT_FOUND
+            - USER_NOT_FOUND
+            - INPUT_TOO_LARGE
+            - MAX_DEPTH_EXCEEDED
+            - MAX_CHILDREN_EXCEEDED
+            - PARENT_NOT_FOUND
+            - MEGAPROMPT_SOURCE
+            - LLM_UNAVAILABLE
+            - LLM_EMPTY
+            - LLM_TIMEOUT
+
+    HierarchyError:
+      description: A sub-entry could not be attached to the requested parent.
+      type: object
+      required: [error, errorCode]
+      properties:
+        error:
+          type: string
+          description: Human-readable message (German)
+        errorCode:
+          type: string
+          enum: [PARENT_NOT_FOUND, MAX_DEPTH_EXCEEDED, MAX_CHILDREN_EXCEEDED]
+
+    ItemHasChildrenError:
+      description: >
+        The item has sub-entries and the caller did not say what should happen to
+        them. `childCount` lets the client name the number in its confirmation.
+      type: object
+      required: [error, errorCode, childCount]
+      properties:
+        error:
+          type: string
+          description: Human-readable message (German)
+        errorCode:
+          type: string
+          const: ITEM_HAS_CHILDREN
+        childCount:
+          type: integer
+          minimum: 1
+          description: Number of direct sub-entries
+
+    BulkDeleteRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          description: Array of clipboard item CUIDs to delete
+
+    # ── Admin ─────────────────────────────────────────────────────────
+    AdminUser:
+      type: object
+      required:
+        - id
+        - email
+        - displayName
+        - role
+        - storageQuota
+        - storageUsed
+        - createdAt
+        - itemCount
+        - megapromptEnabled
+        - megapromptTarget
+        - megapromptReasoning
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        role:
+          type: string
+          enum: [user, admin]
+        storageQuota:
+          type: integer
+          description: Storage quota in bytes
+        storageUsed:
+          type: integer
+          description: Storage currently used in bytes
+        createdAt:
+          type: string
+          format: date-time
+        lastActiveAt:
+          type: ["string", "null"]
+          format: date-time
+        itemCount:
+          type: integer
+          description: Total number of clipboard items
+
+    AdminUpdateUserRequest:
+      type: object
+      properties:
+        storageQuota:
+          type: integer
+          minimum: 1
+          description: New storage quota in bytes
+        role:
+          type: string
+          enum: [user, admin]
+
+    AdminUpdatedUser:
+      type: object
+      required: [id, email, displayName, role, storageQuota, storageUsed]
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        role:
+          type: string
+          enum: [user, admin]
+        storageQuota:
+          type: integer
+        storageUsed:
+          type: integer
+
+    AdminStats:
+      type: object
+      required: [userCount, itemCount, totalStorageUsed, activeUsersLast7Days]
+      properties:
+        userCount:
+          type: integer
+          description: Total registered users
+        itemCount:
+          type: integer
+          description: Total clipboard items across all users
+        totalStorageUsed:
+          type: integer
+          description: Total storage used across all users in bytes
+        activeUsersLast7Days:
+          type: integer
+          description: Users with activity in the last 7 days
+
+    # ── Settings ──────────────────────────────────────────────────────
+    UserProfile:
+      type: object
+      required:
+        - id
+        - email
+        - displayName
+        - role
+        - storageQuota
+        - storageUsed
+        - createdAt
+        - itemCount
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        role:
+          type: string
+          enum: [user, admin]
+        storageQuota:
+          type: integer
+          description: Storage quota in bytes
+        storageUsed:
+          type: integer
+          description: Storage currently used in bytes
+        createdAt:
+          type: string
+          format: date-time
+        itemCount:
+          type: integer
+          description: Total number of clipboard items
+        megapromptEnabled:
+          type: boolean
+          description: Whether the server has OPENAI_API_KEY set (Megaprompt button visible)
+        megapromptTarget:
+          type: string
+          enum: [claude, chatgpt, gemini, other]
+          description: The AI a generated Megaprompt is written for
+        megapromptReasoning:
+          type: boolean
+          description: Whether that AI reasons on its own (shorter prompt, no step-by-step)
+
+    UpdateProfileRequest:
+      type: object
+      properties:
+        displayName:
+          type: string
+          minLength: 2
+          maxLength: 50
+        megapromptTarget:
+          type: string
+          enum: [claude, chatgpt, gemini, other]
+        megapromptReasoning:
+          type: boolean
+
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+
+    # ── Data Export ───────────────────────────────────────────────────
+    DataExport:
+      type: object
+      required: [exportedAt, user, items]
+      properties:
+        exportedAt:
+          type: string
+          format: date-time
+        user:
+          type: object
+          required: [email, displayName, createdAt]
+          properties:
+            email:
+              type: string
+              format: email
+            displayName:
+              type: string
+            createdAt:
+              type: string
+              format: date-time
+        items:
+          type: array
+          description: >
+            Flat list. Sub-entry structure is preserved via `id` and `parentId` — both
+            are required, since a parentId without ids to resolve against would make
+            the hierarchy unrecoverable from the export.
+          items:
+            type: object
+            required: [id, parentId, type, createdAt]
+            properties:
+              id:
+                type: string
+              parentId:
+                type: ["string", "null"]
+                description: ID of the parent item, or null for a root item
+              type:
+                type: string
+                enum: [TEXT, FILE]
+              title:
+                type: ["string", "null"]
+              content:
+                type: string
+                description: Decrypted text (TEXT items only)
+              fileName:
+                type: ["string", "null"]
+                description: Decrypted filename (FILE items only)
+              fileSize:
+                type: ["integer", "null"]
+                description: File size in bytes (FILE items only)
+              mimeType:
+                type: ["string", "null"]
+                description: MIME type (FILE items only)
+              createdAt:
+                type: string
+                format: date-time
+              note:
+                type: string
+                description: Present on FILE items to indicate files must be downloaded separately

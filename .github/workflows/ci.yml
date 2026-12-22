@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  quality:
+    name: Lint, Typecheck, Test, Build
+    runs-on: ubuntu-latest
+
+    env:
+      DATABASE_URL: "postgresql://test:test@localhost:5432/test"
+      AUTH_SECRET: "ci-test-secret-not-for-production"
+      ENCRYPTION_MASTER_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm run test
+
+      - name: Build
+        run: npm run build
+
+      # `|| true` meant this step could never fail, so the gate security.md asks
+      # for did not exist -- it sat green through two critical advisories in the
+      # auth stack itself (@auth/core, next-auth). It fails the build now.
+      #
+      # Gated at critical rather than high because the remaining high advisories
+      # (next and its bundled postcss) are only fixed by Next.js 16, a major
+      # framework upgrade that does not belong in a hardening pass. Tracked
+      # separately; raise this to --audit-level=high once that lands.
+      - name: Security audit (production dependencies)
+        run: npm audit --audit-level=critical --omit=dev

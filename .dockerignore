@@ -1,0 +1,17 @@
+node_modules
+.next
+.git
+.env
+.env.local
+.env.*.local
+*.md
+docs
+tests
+features
+scripts
+.claude
+.github
+.vscode
+coverage
+playwright-report
+test-results

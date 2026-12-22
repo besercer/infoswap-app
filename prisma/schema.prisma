@@ -1,0 +1,114 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  user
+  admin
+}
+
+enum ClipboardItemType {
+  TEXT
+  FILE
+}
+
+model User {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  passwordHash   String
+  displayName    String
+  role           UserRole @default(user)
+  storageQuota   Int      @default(524288000) // 500 MB in bytes
+  storageUsed    Int      @default(0)
+  encryptionSalt String
+  createdAt      DateTime @default(now())
+  lastActiveAt   DateTime @default(now())
+
+  // Cut-off for JWT sessions. Sessions carry this value as a claim; when it no
+  // longer matches the row, the token is stale and gets rejected. Bumping it is
+  // how a password change or a role change takes effect immediately instead of
+  // waiting out the remaining token lifetime (up to 7 days). See ADR-007.
+  sessionsValidFrom DateTime @default(now())
+
+  // Megaprompt preferences: which AI the generated prompt is written for, and
+  // whether that model reasons on its own (shorter prompt, no step-by-step).
+  megapromptTarget    String  @default("claude")
+  megapromptReasoning Boolean @default(true)
+
+  clipboardItems      ClipboardItem[]
+  auditLogs           AuditLog[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@map("users")
+}
+
+model ClipboardItem {
+  id               String            @id @default(cuid())
+  userId           String
+  parentId         String?
+  type             ClipboardItemType
+  title            String?
+  encryptedContent String?
+  contentIv        String?
+  fileName         String?
+  filePath         String?
+  fileSize         Int?
+  mimeType         String?
+  isPinned         Boolean           @default(false)
+  // Marks the generated Megaprompt sub-entry of its parent. Lets a regeneration
+  // find and replace it (the title is user-editable) and keeps it out of the
+  // notes sent to the model.
+  isMegaprompt     Boolean           @default(false)
+  expiresAt        DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Sub-entries, max 3 levels (root -> child -> grandchild). The relation must be
+  // named so Prisma can tell the two sides apart. onDelete must stay explicit:
+  // the default for an optional relation is SetNull, which would silently turn
+  // "delete parent" into "promote children" — and to the wrong level at depth 1.
+  parent   ClipboardItem?  @relation("ClipboardItemHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children ClipboardItem[] @relation("ClipboardItemHierarchy")
+
+  @@index([userId, createdAt])
+  @@index([userId, parentId, createdAt])
+  @@index([parentId])
+  @@index([expiresAt])
+  @@map("clipboard_items")
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String
+  ipAddress String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  token     String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+  @@map("password_reset_tokens")
+}

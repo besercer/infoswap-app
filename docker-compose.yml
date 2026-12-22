@@ -1,0 +1,74 @@
+services:
+  app:
+    build:
+      context: .
+      target: runner
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      - DATABASE_URL=postgresql://infoswap:${DB_PASSWORD}@db:5432/infoswap
+      - AUTH_SECRET=${AUTH_SECRET}
+      - AUTH_URL=${AUTH_URL:-http://localhost:3000}
+      - ENCRYPTION_MASTER_KEY=${ENCRYPTION_MASTER_KEY}
+      - UPLOAD_DIR=/data/uploads
+      - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-50}
+      - DEFAULT_STORAGE_QUOTA_MB=${DEFAULT_STORAGE_QUOTA_MB:-500}
+      - REDIS_URL=redis://redis:6379
+      # One nginx in front (deploy/nginx-infoswap.conf). Rate limits key on the
+      # Nth X-Forwarded-For entry from the right; see .env.example.
+      - TRUSTED_PROXY_COUNT=${TRUSTED_PROXY_COUNT:-1}
+      # Optional Megaprompt feature (ADR-012); empty key hides the button.
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-6-astra}
+      - RATE_LIMIT_MEGAPROMPT_PER_HOUR=${RATE_LIMIT_MEGAPROMPT_PER_HOUR:-10}
+    volumes:
+      - uploads:/data/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  migrate:
+    build:
+      context: .
+      target: migrate
+    profiles: ["migrate"]
+    environment:
+      - DATABASE_URL=postgresql://infoswap:${DB_PASSWORD}@db:5432/infoswap
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=infoswap
+      - POSTGRES_USER=infoswap
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U infoswap"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --maxmemory 64mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:
+  uploads:
+  redisdata:

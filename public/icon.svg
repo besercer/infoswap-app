@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="108" fill="#171717"/>
+  <g transform="translate(256,256)" fill="none" stroke="#fafafa" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Back clipboard (offset left-up) -->
+    <rect x="-110" y="-120" width="160" height="210" rx="18" opacity="0.35"/>
+    <!-- Front clipboard -->
+    <rect x="-50" y="-80" width="160" height="210" rx="18" fill="#171717"/>
+    <!-- Clip tab -->
+    <rect x="-10" y="-100" width="80" height="32" rx="10" fill="#fafafa" stroke="none"/>
+    <!-- Content lines -->
+    <line x1="-16" y1="-24" x2="76" y2="-24" stroke-width="16" opacity="0.45"/>
+    <line x1="-16" y1="16" x2="56" y2="16" stroke-width="16" opacity="0.45"/>
+    <!-- Transfer arrow -->
+    <path d="M-16,72 L76,72" stroke-width="16"/>
+    <path d="M52,48 L76,72 L52,96" stroke-width="16"/>
+  </g>
+</svg>

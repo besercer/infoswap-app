@@ -1,0 +1,59 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build outputs
+.next/
+out/
+dist/
+build/
+.turbo/
+
+# Environment
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Claude Code (local overrides — platform-specific MCP config etc.)
+.claude/settings.local.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Testing
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+.playwright-mcp/
+# Screenshots from manual Playwright visual checks, and fixtures E2E runs write
+# into the repo root. Both are run artifacts — they kept showing up as untracked
+# noise in `git status` and hid real uncommitted work.
+visual-*.png
+tmp-test-files/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+
+# TypeScript
+*.tsbuildinfo
+
+# Data
+data/
+
+# Misc
+.vercel/
+.cache/
