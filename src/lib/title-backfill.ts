@@ -10,6 +10,9 @@ export interface BackfillResult {
   keyMismatch: number;
 }
 
+// Items carry their full content (up to 100k characters), so never load them all at once.
+const BATCH_SIZE = 100;
+
 /**
  * Encrypts titles that were stored in plain text before title encryption existed.
  * Safe to run repeatedly.
@@ -17,8 +20,21 @@ export interface BackfillResult {
 export async function backfillTitles(
   db: Pick<PrismaClient, "clipboardItem">
 ): Promise<BackfillResult> {
-  const items = await db.clipboardItem.findMany({
-    where: { title: { not: null } },
+  const result: BackfillResult = { encrypted: 0, changedMeanwhile: 0, keyMismatch: 0 };
+  let lastId = "";
+  for (;;) {
+    const items = await loadBatch(db, lastId);
+    if (items.length === 0) return result;
+    await encryptBatch(db, items, result);
+    lastId = items[items.length - 1].id;
+  }
+}
+
+function loadBatch(db: Pick<PrismaClient, "clipboardItem">, afterId: string) {
+  return db.clipboardItem.findMany({
+    where: { title: { not: null }, id: { gt: afterId } },
+    orderBy: { id: "asc" },
+    take: BATCH_SIZE,
     select: {
       id: true,
       title: true,
@@ -29,8 +45,13 @@ export async function backfillTitles(
       user: { select: { encryptionSalt: true } },
     },
   });
+}
 
-  const result: BackfillResult = { encrypted: 0, changedMeanwhile: 0, keyMismatch: 0 };
+async function encryptBatch(
+  db: Pick<PrismaClient, "clipboardItem">,
+  items: Awaited<ReturnType<typeof loadBatch>>,
+  result: BackfillResult
+): Promise<void> {
   for (const item of items) {
     const { id, title, updatedAt } = item;
     if (!title || isEncryptedTitle(title)) continue;
@@ -49,7 +70,6 @@ export async function backfillTitles(
     if (count === 1) result.encrypted++;
     else result.changedMeanwhile++;
   }
-  return result;
 }
 
 function canDecrypt(value: string | null, iv: string | null, salt: string): boolean {

@@ -12,9 +12,9 @@ function fakeDb(titles: string[], writeCount = 1) {
   const updateMany = vi.fn().mockResolvedValue({ count: writeCount });
   const db = {
     clipboardItem: {
-      findMany: vi.fn().mockResolvedValue(
+      findMany: vi.fn(async ({ where, take }) =>
         titles.map((title, i) => ({
-          id: String(i),
+          id: String(i).padStart(4, "0"),
           title,
           encryptedContent: content.encrypted,
           fileName: null,
@@ -22,6 +22,8 @@ function fakeDb(titles: string[], writeCount = 1) {
           updatedAt: UPDATED,
           user: { encryptionSalt: SALT },
         }))
+          .filter((item) => item.id > where.id.gt)
+          .slice(0, take)
       ),
       updateMany,
     },
@@ -41,6 +43,11 @@ describe("backfillTitles", () => {
     expect(await backfillTitles(db)).toEqual({ encrypted: 2, changedMeanwhile: 0, keyMismatch: 0 });
     const written = updateMany.mock.calls.map(([args]) => decryptTitle(args.data.title, SALT));
     expect(written).toEqual(["plain", "enc:v1:abc"]);
+  });
+
+  it("processes more items than fit in one batch", async () => {
+    const { db } = fakeDb(Array.from({ length: 250 }, (_, i) => `title ${i}`));
+    expect((await backfillTitles(db)).encrypted).toBe(250);
   });
 
   it("changes nothing when the master key is wrong", async () => {
