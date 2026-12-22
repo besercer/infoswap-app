@@ -30,8 +30,12 @@ describe("title encryption", () => {
     expect(decryptTitle(stored, SALT)).toBe("enc:v1:abc");
   });
 
-  it("shows a placeholder instead of throwing for a corrupt value", () => {
-    expect(decryptTitle("enc:v1:broken", SALT)).toBe("[Entschlüsselung fehlgeschlagen]");
+  it("reads an old plain title that starts with the prefix", () => {
+    expect(isEncryptedTitle("enc:v1:abc")).toBe(false);
+    expect(decryptTitle("enc:v1:abc", SALT)).toBe("enc:v1:abc");
+  });
+
+  it("shows a placeholder instead of throwing when decryption fails", () => {
     expect(decryptTitle(encryptTitle("x", SALT) ?? null, "other-salt")).toBe(
       "[Entschlüsselung fehlgeschlagen]"
     );

@@ -8,9 +8,11 @@ import { DECRYPTION_FAILED } from "./decryption-failed";
  * would break AES-GCM.
  */
 const PREFIX = "enc:v1:";
+// Exact shape (12-byte IV, 16-byte tag), so a title a user typed is not mistaken for it.
+const STORED_FORMAT = /^enc:v1:[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]+={0,2}\.[A-Za-z0-9+/]{22}==$/;
 
 export function isEncryptedTitle(stored: string | null | undefined): boolean {
-  return stored?.startsWith(PREFIX) ?? false;
+  return STORED_FORMAT.test(stored ?? "");
 }
 
 export function encryptTitle<T extends string | null | undefined>(title: T, salt: string): T | string {
@@ -19,7 +21,7 @@ export function encryptTitle<T extends string | null | undefined>(title: T, salt
   return `${PREFIX}${iv}:${encrypted}`;
 }
 
-/** Titles without the prefix predate encryption and are returned unchanged. */
+/** Titles in any other format predate encryption and are returned unchanged. */
 export function decryptTitle(stored: string | null, salt: string): string | null {
   if (stored === null || !isEncryptedTitle(stored)) return stored;
   const [iv, encrypted] = stored.slice(PREFIX.length).split(":");

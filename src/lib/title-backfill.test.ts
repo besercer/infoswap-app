@@ -12,16 +12,13 @@ function fakeDb(titles: string[], writeCount = 1) {
   const updateMany = vi.fn().mockResolvedValue({ count: writeCount });
   const db = {
     clipboardItem: {
-      findFirst: vi.fn().mockResolvedValue({
-        encryptedContent: content.encrypted,
-        contentIv: content.iv,
-        fileName: null,
-        user: { encryptionSalt: SALT },
-      }),
       findMany: vi.fn().mockResolvedValue(
         titles.map((title, i) => ({
           id: String(i),
           title,
+          encryptedContent: content.encrypted,
+          fileName: null,
+          contentIv: content.iv,
           updatedAt: UPDATED,
           user: { encryptionSalt: SALT },
         }))
@@ -41,7 +38,7 @@ describe("backfillTitles", () => {
     const done = encryptTitle("done", SALT);
     const { db, updateMany } = fakeDb(["plain", "enc:v1:abc", done]);
 
-    expect(await backfillTitles(db)).toEqual({ encrypted: 2, skipped: 0 });
+    expect(await backfillTitles(db)).toEqual({ encrypted: 2, changedMeanwhile: 0, keyMismatch: 0 });
     const written = updateMany.mock.calls.map(([args]) => decryptTitle(args.data.title, SALT));
     expect(written).toEqual(["plain", "enc:v1:abc"]);
   });
@@ -50,14 +47,14 @@ describe("backfillTitles", () => {
     const { db, updateMany } = fakeDb(["plain"]);
     vi.stubEnv("ENCRYPTION_MASTER_KEY", "cd".repeat(32));
 
-    await expect(backfillTitles(db)).rejects.toThrow("ENCRYPTION_MASTER_KEY");
+    expect(await backfillTitles(db)).toMatchObject({ encrypted: 0, keyMismatch: 1 });
     expect(updateMany).not.toHaveBeenCalled();
   });
 
   it("does not overwrite items edited in the meantime", async () => {
     const { db, updateMany } = fakeDb(["plain"], 0);
 
-    expect(await backfillTitles(db)).toEqual({ encrypted: 0, skipped: 1 });
+    expect(await backfillTitles(db)).toEqual({ encrypted: 0, changedMeanwhile: 1, keyMismatch: 0 });
     expect(updateMany.mock.calls[0][0].where).toMatchObject({ title: "plain", updatedAt: UPDATED });
   });
 });

@@ -1,58 +1,63 @@
 import type { PrismaClient } from "@prisma/client";
 import { decrypt } from "./encryption";
-import { decryptTitle, encryptTitle, isEncryptedTitle } from "./title-encryption";
-import { DECRYPTION_FAILED } from "./decryption-failed";
+import { encryptTitle, isEncryptedTitle } from "./title-encryption";
+
+export interface BackfillResult {
+  encrypted: number;
+  /** Edited while the script ran; run it again for those. */
+  changedMeanwhile: number;
+  /** Content does not decrypt with this master key, so the title was left alone. */
+  keyMismatch: number;
+}
 
 /**
  * Encrypts titles that were stored in plain text before title encryption existed.
- * Safe to run repeatedly. `skipped` counts items edited meanwhile; run again for those.
+ * Safe to run repeatedly.
  */
 export async function backfillTitles(
   db: Pick<PrismaClient, "clipboardItem">
-): Promise<{ encrypted: number; skipped: number }> {
-  await assertMasterKeyMatches(db);
-
+): Promise<BackfillResult> {
   const items = await db.clipboardItem.findMany({
     where: { title: { not: null } },
-    select: { id: true, title: true, updatedAt: true, user: { select: { encryptionSalt: true } } },
-  });
-
-  let encrypted = 0;
-  let skipped = 0;
-  for (const { id, title, updatedAt, user } of items) {
-    if (!title) continue;
-    // A plain title may happen to start with the prefix; only one that decrypts is done.
-    const isDone =
-      isEncryptedTitle(title) && decryptTitle(title, user.encryptionSalt) !== DECRYPTION_FAILED;
-    if (isDone) continue;
-
-    const { count } = await db.clipboardItem.updateMany({
-      where: { id, title, updatedAt },
-      data: { title: encryptTitle(title, user.encryptionSalt), updatedAt },
-    });
-    if (count === 1) encrypted++;
-    else skipped++;
-  }
-  return { encrypted, skipped };
-}
-
-/** A wrong key would overwrite every plain title with something nobody can read. */
-async function assertMasterKeyMatches(db: Pick<PrismaClient, "clipboardItem">): Promise<void> {
-  const sample = await db.clipboardItem.findFirst({
-    where: { contentIv: { not: null } },
-    orderBy: { createdAt: "desc" },
     select: {
+      id: true,
+      title: true,
       encryptedContent: true,
       fileName: true,
       contentIv: true,
+      updatedAt: true,
       user: { select: { encryptionSalt: true } },
     },
   });
-  const value = sample?.encryptedContent ?? sample?.fileName;
-  if (!sample?.contentIv || !value) return;
+
+  const result: BackfillResult = { encrypted: 0, changedMeanwhile: 0, keyMismatch: 0 };
+  for (const item of items) {
+    const { id, title, updatedAt } = item;
+    if (!title || isEncryptedTitle(title)) continue;
+
+    const salt = item.user.encryptionSalt;
+    // A wrong key would replace the readable title with something nobody can read.
+    if (!canDecrypt(item.encryptedContent ?? item.fileName, item.contentIv, salt)) {
+      result.keyMismatch++;
+      continue;
+    }
+
+    const { count } = await db.clipboardItem.updateMany({
+      where: { id, title, updatedAt },
+      data: { title: encryptTitle(title, salt), updatedAt },
+    });
+    if (count === 1) result.encrypted++;
+    else result.changedMeanwhile++;
+  }
+  return result;
+}
+
+function canDecrypt(value: string | null, iv: string | null, salt: string): boolean {
+  if (!value || !iv) return false;
   try {
-    decrypt(value, sample.contentIv, sample.user.encryptionSalt);
+    decrypt(value, iv, salt);
+    return true;
   } catch {
-    throw new Error("ENCRYPTION_MASTER_KEY does not decrypt existing content. Nothing was changed.");
+    return false;
   }
 }
