@@ -145,6 +145,15 @@ docker compose up -d --build
 curl -s https://infoswap.example.com/api/health
 ```
 
+**Einmalig beim Update auf verschlüsselte Überschriften:** Neue Überschriften verschlüsselt die App
+selbst, vorhandene erst dieses Skript. Vorher ein Backup machen, danach die App **nicht** auf einen
+älteren Stand zurücksetzen – der zeigt verschlüsselte Überschriften nicht lesbar an.
+
+```bash
+docker compose build migrate
+docker compose run --rm migrate npx tsx scripts/encrypt-titles.ts
+```
+
 **Hinweis:** Migrations laufen in einem separaten Container (`migrate`-Target) mit vollem `node_modules` für Prisma CLI. Der App-Container nutzt Next.js Standalone und enthält KEIN Prisma CLI.
 
 ## Backup

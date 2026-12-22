@@ -37,6 +37,8 @@ services:
     profiles: ["migrate"]
     environment:
       - DATABASE_URL=postgresql://infoswap:${DB_PASSWORD}@db:5432/infoswap
+      # Needed by scripts/encrypt-titles.ts
+      - ENCRYPTION_MASTER_KEY=${ENCRYPTION_MASTER_KEY}
     depends_on:
       db:
         condition: service_healthy

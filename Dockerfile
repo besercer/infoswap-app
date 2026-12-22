@@ -26,7 +26,8 @@ FROM base AS migrate
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY prisma ./prisma/
-COPY scripts/seed-admin.js ./scripts/
+COPY scripts/seed-admin.js scripts/encrypt-titles.ts ./scripts/
+COPY src/lib/encryption.ts src/lib/title-encryption.ts src/lib/title-backfill.ts src/lib/decryption-failed.ts ./src/lib/
 CMD ["npx", "prisma", "migrate", "deploy"]
 
 # Production image

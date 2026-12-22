@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { requireAuth, errorResponse } from "@/lib/auth-utils";
 import { encrypt } from "@/lib/encryption";
+import { encryptTitle } from "@/lib/title-encryption";
 import { toItemDto, type ItemDto } from "@/lib/item-dto";
 import { fetchDescendants } from "@/lib/item-descendants";
 import { resolveParent, isMissingParentError, parentNotFound } from "@/lib/item-parent";
@@ -134,7 +135,7 @@ export async function POST(
           userId: user.id,
           parentId: root.id,
           type: "TEXT",
-          title: MEGAPROMPT_TITLE,
+          title: encryptTitle(MEGAPROMPT_TITLE, salt),
           isMegaprompt: true,
           ...content,
         },

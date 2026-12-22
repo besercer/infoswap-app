@@ -1,11 +1,9 @@
 import type { ClipboardItemType } from "@prisma/client";
 import { decrypt } from "@/lib/encryption";
+import { DECRYPTION_FAILED } from "@/lib/decryption-failed";
+import { decryptTitle } from "@/lib/title-encryption";
 
-/**
- * Placeholder shown instead of content that cannot be decrypted.
- * A corrupt row must never take down a whole list response.
- */
-export const DECRYPTION_FAILED = "[Entschlüsselung fehlgeschlagen]";
+export { DECRYPTION_FAILED };
 
 /** The subset of a clipboard_items row that the DTO mappers read. */
 export interface ItemRow {
@@ -87,7 +85,7 @@ export function toItemDto(row: ItemRow, encryptionSalt: string): ItemDto {
     id: row.id,
     parentId: row.parentId,
     type: row.type,
-    title: row.title,
+    title: decryptTitle(row.title, encryptionSalt),
     childCount: row._count?.children ?? 0,
     isPinned: row.isPinned,
     isMegaprompt: row.isMegaprompt,
@@ -153,7 +151,7 @@ export function toExportItem(row: ItemRow, encryptionSalt: string): ExportItem {
     id: row.id,
     parentId: row.parentId,
     type: row.type,
-    title: row.title,
+    title: decryptTitle(row.title, encryptionSalt),
     createdAt: row.createdAt,
   };
 
